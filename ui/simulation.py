@@ -1,33 +1,250 @@
-"""Simulation screen (owner: Member 4).
 
-KEY IDEA: do NOT run scheduling logic here. Replay state.results[state.algorithm].timeline.
-Keep a float `sim_time`; each frame: sim_time += dt * speed (if playing).
-From sim_time derive EVERYTHING (deterministic -> scrubbing / restart is trivial):
-   - running block  = block with start <= sim_time < end
-   - ready queue    = survivors with at <= sim_time, not finished, not running
-   - status badge   = Waiting / Rescuing / Paused (started before, not finished, not running) / Saved
-   - Gantt          = draw blocks clipped at sim_time
-   - Idle gaps      = IDLE blocks drawn hatched/grey; preemption = flash + "PAUSED by X" label
+import sys
+import pygame
 
-TODO:
-  - Layout: safe-zone background, survivor icons (simple shapes), rescue team sprite moving to current survivor
-  - Buttons: Play/Pause, Speed (0.5x/1x/2x/4x), Restart, Skip to Results
-  - Live clock, Ready Queue panel, status badges
-  - Dynamic Gantt at bottom with time axis
-  - When sim_time >= end of last block -> enable "View Results" (-> next_screen = "RESULTS")
-"""
-from ui.app import Screen
+from ui.app import Screen, W, H
+from ui import replay
+# ---------------- look & feel: change freely ----------------
+BG = (14, 24, 20)
+SAFE_ZONE = (28, 62, 44)
+PANEL = (24, 30, 38)
+TEXT = (235, 235, 235)
+DIM = (140, 150, 150)
+RED = (220, 60, 60)
+STATUS_COLOR = {
+    replay.NOT_ARRIVED: (70, 80, 80),
+    replay.WAITING: (235, 170, 50),
+    replay.RESCUING: (70, 160, 255),
+    replay.PAUSED: (225, 90, 90),
+    replay.SAVED: (90, 210, 120),
+}
+PALETTE = [(90, 160, 230), (230, 140, 70), (150, 200, 90), (200, 110, 200), (230, 200, 70),
+           (90, 200, 200), (230, 100, 130), (160, 140, 230), (120, 180, 140), (200, 160, 110)]
+SPEEDS = [0.5, 1, 2, 4]            # simulation time units per real second
 
 
 class SimulationScreen(Screen):
     def on_enter(self):
+        pygame.font.init()
+        self.font = pygame.font.SysFont(None, 24)
+        self.small = pygame.font.SysFont(None, 20)
+        self.big = pygame.font.SysFont(None, 42)
+
+        self.survivors = list(self.state.survivors)
+        self.timeline = self.state.results.get(self.state.algorithm, [])
+        self.total = replay.total_time(self.timeline)
+        self.colors = {s["id"]: PALETTE[i % len(PALETTE)] for i, s in enumerate(self.survivors)}
+
         self.sim_time = 0.0
         self.playing = True
-        self.speed = 1.0
+        self.speed_idx = 1
+        self.team_x = 90.0                       # rescue team sprite position (smoothly follows)
+
+        y = H - 58
+        self.buttons = {
+            "play": pygame.Rect(20, y, 110, 40),
+            "speed": pygame.Rect(140, y, 110, 40),
+            "restart": pygame.Rect(260, y, 110, 40),
+            "setup": pygame.Rect(W - 400, y, 150, 40),
+            "results": pygame.Rect(W - 240, y, 220, 40),
+        }
+
+    # ------------------------------------------------------------ events / update
+    def handle_event(self, event):
+        if event.type == pygame.KEYDOWN:
+            if event.key == pygame.K_SPACE:
+                self.playing = not self.playing
+            elif event.key == pygame.K_r:
+                self.restart()
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            b = self.buttons
+            if b["play"].collidepoint(event.pos):
+                if replay.is_finished(self.timeline, self.sim_time):
+                    self.restart()
+                else:
+                    self.playing = not self.playing
+            elif b["speed"].collidepoint(event.pos):
+                self.speed_idx = (self.speed_idx + 1) % len(SPEEDS)
+            elif b["restart"].collidepoint(event.pos):
+                self.restart()
+            elif b["setup"].collidepoint(event.pos):
+                self.state.next_screen = "SETUP"
+            elif b["results"].collidepoint(event.pos) and self.finished():
+                self.state.next_screen = "RESULTS"
+
+    def restart(self):
+        self.sim_time = 0.0
+        self.playing = True
+
+    def finished(self):
+        return replay.is_finished(self.timeline, self.sim_time)
 
     def update(self, dt):
-        if self.playing:
-            self.sim_time += dt * self.speed
+        if self.playing and not self.finished():
+            self.sim_time = min(self.total, self.sim_time + dt * SPEEDS[self.speed_idx])
+        target = self.survivor_x(self.running_id()) if self.running_id() else 90
+        self.team_x += (target - self.team_x) * min(1.0, dt * 8)      # smooth move
 
+    # ------------------------------------------------------------ helpers
+    def running_id(self):
+        b = replay.current_block(self.timeline, self.sim_time)
+        return b["id"] if b and b["id"] != "IDLE" else None
+
+    def survivor_x(self, sid):
+        n = len(self.survivors)
+        spacing = min(110, (W - 220) / max(1, n))
+        x0 = W / 2 - (n - 1) * spacing / 2
+        for i, s in enumerate(self.survivors):
+            if s["id"] == sid:
+                return x0 + i * spacing
+        return 90
+
+    def text(self, surface, s, font, color, pos, center=False):
+        img = font.render(str(s), True, color)
+        rect = img.get_rect(center=pos) if center else img.get_rect(topleft=pos)
+        surface.blit(img, rect)
+
+    # ------------------------------------------------------------ drawing
     def draw(self, surface):
-        surface.fill((15, 40, 35))
+        surface.fill(BG)
+        statuses = replay.all_statuses(self.survivors, self.timeline, self.sim_time)
+        block = replay.current_block(self.timeline, self.sim_time)
+
+        self.draw_header(surface)
+        self.draw_scene(surface, statuses, block)
+        self.draw_queue(surface, statuses)
+        self.draw_gantt(surface)
+        self.draw_buttons(surface)
+
+    def draw_header(self, surface):
+        self.text(surface, "Algorithm: " + str(self.state.algorithm), self.big, TEXT, (20, 14))
+        self.text(surface, "Time: %.1f / %d" % (self.sim_time, self.total), self.big, TEXT,
+                  (W - 280, 14))
+
+    def draw_scene(self, surface, statuses, block):
+        zone = pygame.Rect(0, 65, W, 340)
+        pygame.draw.rect(surface, SAFE_ZONE, zone)
+        self.text(surface, "SAFE ZONE", self.small, DIM, (20, 72))
+
+        # survivors: circle coloured by status, id inside, status badge below
+        for s in self.survivors:
+            st = statuses[s["id"]]
+            x, y = self.survivor_x(s["id"]), 200
+            pygame.draw.circle(surface, STATUS_COLOR[st], (int(x), y), 30)
+            pygame.draw.circle(surface, self.colors[s["id"]], (int(x), y), 30, 4)
+            self.text(surface, s["id"], self.font, (10, 10, 10), (x, y), center=True)
+            self.text(surface, st, self.small, TEXT, (x, y + 46), center=True)
+            self.text(surface, "AT %d  BT %d" % (s["at"], s["bt"]), self.small, DIM,
+                      (x, y + 64), center=True)
+
+        # rescue team sprite follows the survivor being rescued
+        team = pygame.Rect(0, 0, 70, 36)
+        team.center = (int(self.team_x), 330)
+        pygame.draw.rect(surface, (60, 120, 220), team, border_radius=8)
+        self.text(surface, "RESCUE", self.small, TEXT, team.center, center=True)
+
+        # banners: idle gap / preemption flash / finished
+        if block and block["id"] == "IDLE":
+            self.banner(surface, "IDLE - no survivor to rescue yet", (120, 130, 130))
+        flash = replay.preempt_flash(self.timeline, self.sim_time)
+        if flash:
+            self.banner(surface, "PAUSED: %s  (taken over by %s)" % flash, RED)
+        if self.finished():
+            self.banner(surface, "All survivors saved!", (60, 170, 90))
+
+    def banner(self, surface, message, color):
+        img = self.big.render(message, True, (255, 255, 255))
+        rect = img.get_rect(center=(W // 2, 105))
+        pygame.draw.rect(surface, color, rect.inflate(30, 14), border_radius=10)
+        surface.blit(img, rect)
+
+    def draw_queue(self, surface, statuses):
+        panel = pygame.Rect(20, 420, 360, 190)
+        pygame.draw.rect(surface, PANEL, panel, border_radius=8)
+        self.text(surface, "Rescue Queue (Ready Queue)", self.font, TEXT, (32, 430))
+        queue = replay.ready_queue(self.survivors, self.timeline, self.sim_time)
+        if not queue:
+            self.text(surface, "(empty)", self.small, DIM, (32, 462))
+        for i, sid in enumerate(queue[:6]):
+            self.text(surface, "%d. %s  - %s" % (i + 1, sid, statuses[sid]), self.small,
+                      STATUS_COLOR[statuses[sid]], (32, 460 + i * 24))
+        if len(queue) > 6:
+            self.text(surface, "... +%d more" % (len(queue) - 6), self.small, DIM, (32, 460 + 6 * 24))
+
+    def draw_gantt(self, surface):
+        gx, gy, gw, gh = 400, 440, W - 430, 70
+        self.text(surface, "Gantt chart", self.font, TEXT, (gx, gy - 24))
+        pygame.draw.rect(surface, PANEL, (gx, gy, gw, gh))
+        if self.total <= 0:
+            return
+        scale = gw / self.total
+        for b in replay.gantt_visible(self.timeline, self.sim_time):
+            r = pygame.Rect(gx + b["start"] * scale, gy, max(1, (b["end"] - b["start"]) * scale), gh)
+            idle = b["id"] == "IDLE"
+            pygame.draw.rect(surface, (90, 95, 95) if idle else self.colors.get(b["id"], (150, 150, 150)), r)
+            pygame.draw.rect(surface, BG, r, 1)
+            if r.width > 26:
+                self.text(surface, "IDLE" if idle else b["id"], self.small, (10, 10, 10), r.center, center=True)
+            if b.get("preempted") and b["end"] <= self.sim_time:   # red mark where it was paused
+                pygame.draw.line(surface, RED, (r.right, gy), (r.right, gy + gh), 4)
+        # time axis
+        step = next(s for s in (1, 2, 5, 10, 20, 50, 100) if self.total / s <= 20)
+        for t in range(0, int(self.total) + 1, step):
+            x = gx + t * scale
+            pygame.draw.line(surface, DIM, (x, gy + gh), (x, gy + gh + 6))
+            self.text(surface, t, self.small, DIM, (x, gy + gh + 8), center=True)
+        x = gx + self.sim_time * scale                              # "now" marker
+        pygame.draw.line(surface, (255, 255, 255), (x, gy - 6), (x, gy + gh + 6), 2)
+
+    def draw_buttons(self, surface):
+        labels = {
+            "play": "Replay" if self.finished() else ("Pause" if self.playing else "Play"),
+            "speed": "Speed %sx" % SPEEDS[self.speed_idx],
+            "restart": "Restart",
+            "setup": "Back to Setup",
+            "results": "View Results",
+        }
+        for name, rect in self.buttons.items():
+            enabled = name != "results" or self.finished()
+            pygame.draw.rect(surface, (50, 110, 190) if enabled else (50, 55, 60), rect, border_radius=8)
+            self.text(surface, labels[name], self.font, TEXT if enabled else DIM, rect.center, center=True)
+        self.text(surface, "SPACE = play/pause   R = restart", self.small, DIM, (400, H - 100))
+
+
+# ---------------------------------------------------------------- standalone demo
+if __name__ == "__main__":
+    from ui.app import AppState, FPS
+    from core.datasets import get_sample_processes
+    from core.metrics import run_all
+
+    algo = sys.argv[1].upper() if len(sys.argv) > 1 else "SRTF"
+    wave = {"FCFS": "Proposal Default", "SJF": "Proposal Default",
+            "SRTF": "SRTF", "PRIORITY": "Priority Preemption & Ties"}[algo]
+
+    pygame.init()
+    screen_surface = pygame.display.set_mode((W, H))
+    pygame.display.set_caption("Simulation screen demo")
+    clock = pygame.time.Clock()
+
+    state = AppState()
+    state.survivors = get_sample_processes(wave)
+    state.algorithm = algo
+    state.results, state.reports, state.best = run_all(state.survivors)
+
+    screen = SimulationScreen(state)
+    screen.on_enter()
+    running = True
+    while running:
+        dt = clock.tick(FPS) / 1000.0
+        for e in pygame.event.get():
+            if e.type == pygame.QUIT:
+                running = False
+            else:
+                screen.handle_event(e)
+        screen.update(dt)
+        screen.draw(screen_surface)
+        pygame.display.flip()
+        if state.next_screen:                        # no other screens here: just report it
+            print("Navigation requested:", state.next_screen)
+            state.next_screen = None
+    pygame.quit()
