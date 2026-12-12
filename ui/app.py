@@ -31,10 +31,18 @@ class Screen:
 
 
 class StartScreen(Screen):
-    # TODO Member 3: "Start Mission" button -> state.next_screen = "SETUP"
     def on_enter(self):
         self.title_font = pygame.font.SysFont(None, 96)
         self.tag_font = pygame.font.SysFont(None, 32)
+        self.btn_font = pygame.font.SysFont(None, 44)
+        self.button = pygame.Rect(W // 2 - 150, H // 2 + 40, 300, 64)
+
+    def handle_event(self, event):
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.button.collidepoint(event.pos):
+                self.state.next_screen = "SETUP"
+        elif event.type == pygame.KEYDOWN and event.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+            self.state.next_screen = "SETUP"
 
     def draw(self, surface):
         surface.fill((20, 24, 40))
@@ -44,6 +52,12 @@ class StartScreen(Screen):
             True, (220, 220, 220))
         surface.blit(title, title.get_rect(center=(W // 2, H // 3)))
         surface.blit(tag, tag.get_rect(center=(W // 2, H // 3 + 70)))
+        hover = self.button.collidepoint(pygame.mouse.get_pos())
+        pygame.draw.rect(surface, (230, 60, 60) if hover else (200, 40, 40), self.button, border_radius=10)
+        label = self.btn_font.render("START MISSION", True, (255, 255, 255))
+        surface.blit(label, label.get_rect(center=self.button.center))
+        hint = self.tag_font.render("or press Enter", True, (140, 145, 165))
+        surface.blit(hint, hint.get_rect(center=(W // 2, self.button.bottom + 28)))
 
 
 def run():

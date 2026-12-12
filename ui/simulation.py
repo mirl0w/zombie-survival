@@ -1,9 +1,23 @@
+"""Simulation screen (owner: Member 4).
 
+Replays the PRECOMPUTED schedule; it never schedules anything itself.
+  state.survivors            list of {"id","at","bt","priority"}
+  state.algorithm            "FCFS" | "SJF" | "SRTF" | "PRIORITY"
+  state.results[algorithm]   the timeline (list of Gantt blocks) from core.metrics.run_all
+
+All "what is happening now" questions are answered by ui/replay.py from `sim_time`.
+
+Try it on its own (no other screens needed), from the repo root:
+    python -m ui.simulation            # SRTF wave, shows preemption
+    python -m ui.simulation FCFS       # any of FCFS / SJF / SRTF / PRIORITY
+"""
+import math
 import sys
 import pygame
 
 from ui.app import Screen, W, H
 from ui import replay
+
 # ---------------- look & feel: change freely ----------------
 BG = (14, 24, 20)
 SAFE_ZONE = (28, 62, 44)
@@ -137,6 +151,16 @@ class SimulationScreen(Screen):
             self.text(surface, "AT %d  BT %d" % (s["at"], s["bt"]), self.small, DIM,
                       (x, y + 64), center=True)
 
+        # zombies: one per survivor, all timing comes from the schedule (see replay.zombie_state)
+        for i, sv in enumerate(self.survivors):
+            z = replay.zombie_state(sv, self.survivors, self.timeline, self.sim_time)
+            if z["visible"]:
+                zx, zy = self.zombie_position(i, sv, z["progress"])
+                self.draw_zombie(surface, (zx, zy), z["moving"])
+                self.text(surface, "Z-" + sv["id"], self.small, DIM, (zx, zy - 28), center=True)
+        self.text(surface, "Zombies appear when their survivor arrives and advance only while it waits.",
+                  self.small, DIM, (20, 384))
+
         # rescue team sprite follows the survivor being rescued
         team = pygame.Rect(0, 0, 70, 36)
         team.center = (int(self.team_x), 330)
@@ -151,6 +175,26 @@ class SimulationScreen(Screen):
             self.banner(surface, "PAUSED: %s  (taken over by %s)" % flash, RED)
         if self.finished():
             self.banner(surface, "All survivors saved!", (60, 170, 90))
+
+    def zombie_position(self, index, survivor, progress):
+        """progress 0 = just spawned at a screen edge, 1 = reached its survivor."""
+        sx, sy = (28 if index % 2 == 0 else W - 28), 100          # spawn: left / right, alternating
+        tx, ty = self.survivor_x(survivor["id"]), 148             # stops just above its survivor
+        return sx + (tx - sx) * progress, sy + (ty - sy) * progress
+
+    def draw_zombie(self, surface, pos, moving):
+        x, y = pos
+        if moving:                                                # shuffling walk, driven by sim time
+            y += math.sin(self.sim_time * 9) * 3
+        body = (96, 140, 78) if moving else (110, 124, 104)       # greyer when held back by the rescue
+        dark = (28, 48, 24)
+        for side in (-1, 1):                                      # arms reaching forward
+            pygame.draw.line(surface, body, (x + side * 14, y + 4), (x + side * 26, y + 14), 4)
+        pygame.draw.circle(surface, body, (int(x), int(y)), 16)
+        pygame.draw.circle(surface, dark, (int(x), int(y)), 16, 2)
+        for dx in (-6, 6):
+            pygame.draw.circle(surface, (220, 50, 50), (int(x + dx), int(y - 3)), 3)
+        pygame.draw.line(surface, dark, (x - 6, y + 7), (x + 6, y + 7), 2)
 
     def banner(self, surface, message, color):
         img = self.big.render(message, True, (255, 255, 255))
