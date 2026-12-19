@@ -110,11 +110,17 @@ def waited_so_far(survivor, timeline, t):
     return max(0, (horizon - survivor["at"]) - served)
 
 
+def longest_wait(survivors, timeline):
+    """The longest final waiting time in this run. A zombie needs exactly this much waiting
+    to walk all the way to its survivor, so it is the 'distance' written on every zombie label."""
+    return max((waiting_total(s, timeline) for s in survivors), default=0)
+
+
 def zombie_state(survivor, survivors, timeline, t):
     """{"visible": bool, "moving": bool, "progress": 0..1} for this survivor's zombie at time t.
     progress 0 = zombie just spawned (far away), 1 = zombie has reached the survivor."""
     status = survivor_status(survivor, timeline, t)
-    worst = max((waiting_total(s, timeline) for s in survivors), default=0)
+    worst = longest_wait(survivors, timeline)
     progress = min(1.0, waited_so_far(survivor, timeline, t) / worst) if worst > 0 else 0.0
     return {"visible": status in (WAITING, RESCUING, PAUSED),
             "moving": status in (WAITING, PAUSED),
@@ -141,6 +147,12 @@ def test_total_time_and_finished():
     s, tl = _setup()
     assert total_time(tl) == 26 and total_time([]) == 0
     assert not is_finished(tl, 25.9) and is_finished(tl, 26)
+
+
+def test_longest_wait():
+    s, tl = _setup()
+    assert longest_wait(s, tl) == 15                   # P3 waits 15 on the SRTF wave
+    assert longest_wait([], []) == 0
 
 
 def test_current_block():

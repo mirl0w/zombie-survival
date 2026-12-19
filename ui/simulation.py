@@ -36,6 +36,10 @@ STATUS_COLOR = {
 }
 PALETTE = [(90, 160, 230), (230, 140, 70), (150, 200, 90), (200, 110, 200), (230, 200, 70),
            (90, 200, 200), (230, 100, 130), (160, 140, 230), (120, 180, 140), (200, 160, 110)]
+SURVIVOR_Y = 242
+ZOMBIE_SIZE = 1.35         # overall zombie size; 1.0 would be ~70 px tall
+ZOMBIE_SPAWN_Y = 142      # where a zombie's feet are when it spawns (far away, small)
+ZOMBIE_REACH_Y = 206      # where its feet are when it reaches the survivor (close, full size)
 SPEEDS = [0.5, 1, 2, 4]            # simulation time units per real second
 
 
@@ -148,7 +152,7 @@ class SimulationScreen(Screen):
         # survivors: circle coloured by status, id inside, status badge below
         for s in self.survivors:
             st = statuses[s["id"]]
-            x, y = self.survivor_x(s["id"]), 200
+            x, y = self.survivor_x(s["id"]), SURVIVOR_Y
             pygame.draw.circle(surface, STATUS_COLOR[st], (int(x), y), 30)
             pygame.draw.circle(surface, self.colors[s["id"]], (int(x), y), 30, 4)
             self.text(surface, s["id"], self.font, (10, 10, 10), (x, y), center=True)
@@ -157,18 +161,29 @@ class SimulationScreen(Screen):
                       (x, y + 64), center=True)
 
         # zombies: one per survivor, all timing comes from the schedule (see replay.zombie_state)
+        worst = replay.longest_wait(self.survivors, self.timeline)
         for i, sv in enumerate(self.survivors):
             z = replay.zombie_state(sv, self.survivors, self.timeline, self.sim_time)
-            if z["visible"]:
-                zx, zy = self.zombie_position(i, sv, z["progress"])
-                self.draw_zombie(surface, (zx, zy), z["moving"])
-                self.text(surface, "Z-" + sv["id"], self.small, DIM, (zx, zy - 28), center=True)
-        self.text(surface, "Zombies appear when their survivor arrives and advance only while it waits.",
-                  self.small, DIM, (20, 384))
+            if not z["visible"]:
+                continue
+            x, y_feet, scale = self.zombie_pose(sv, z["progress"])
+            self.draw_lane(surface, x, y_feet)
+            self.draw_zombie(surface, (x, y_feet), scale, z["moving"], i)
+            waited = replay.waited_so_far(sv, self.timeline, self.sim_time)
+            tag = "Z-%s  %d/%d" % (sv["id"], waited, worst) + ("" if z["moving"] else "  held")
+            self.text(surface, tag, self.small, DIM if z["moving"] else (130, 175, 220),
+                      (x, y_feet - 78 * scale - 8), center=True)
+            if z["progress"] >= 0.999 and z["moving"]:               # the zombie has reached its survivor
+                pulse = 36 + int(3 * (1 + math.sin(self.sim_time * 8)))
+                pygame.draw.circle(surface, RED, (int(x), SURVIVOR_Y), pulse, 3)
+        self.text(surface, "A zombie only walks while its survivor is waiting. It stops (blue 'held') while the "
+                           "rescue team is on that survivor.", self.small, DIM, (20, 372))
+        self.text(surface, "Label = time waited / longest wait in this run (%d). The zombie reaches its survivor "
+                           "after the longest wait." % worst, self.small, DIM, (20, 388))
 
         # rescue team sprite follows the survivor being rescued
         team = pygame.Rect(0, 0, 70, 36)
-        team.center = (int(self.team_x), 330)
+        team.center = (int(self.team_x), 348)
         pygame.draw.rect(surface, (60, 120, 220), team, border_radius=8)
         self.text(surface, "RESCUE", self.small, TEXT, team.center, center=True)
 
@@ -181,25 +196,91 @@ class SimulationScreen(Screen):
         if self.finished():
             self.banner(surface, "All survivors saved!", (60, 170, 90))
 
-    def zombie_position(self, index, survivor, progress):
-        """progress 0 = just spawned at a screen edge, 1 = reached its survivor."""
-        sx, sy = (28 if index % 2 == 0 else W - 28), 100          # spawn: left / right, alternating
-        tx, ty = self.survivor_x(survivor["id"]), 148             # stops just above its survivor
-        return sx + (tx - sx) * progress, sy + (ty - sy) * progress
+    def zombie_pose(self, survivor, progress):
+        """(x, feet_y, scale). The zombie walks straight down its survivor's lane and grows as it
+        gets closer, so 'far away' looks small and 'about to reach the survivor' looks big."""
+        x = self.survivor_x(survivor["id"])
+        y = ZOMBIE_SPAWN_Y + (ZOMBIE_REACH_Y - ZOMBIE_SPAWN_Y) * progress
+        return x, y, ZOMBIE_SIZE * (0.55 + 0.45 * progress)
 
-    def draw_zombie(self, surface, pos, moving):
-        x, y = pos
-        if moving:                                                # shuffling walk, driven by sim time
-            y += math.sin(self.sim_time * 9) * 3
-        body = (96, 140, 78) if moving else (110, 124, 104)       # greyer when held back by the rescue
-        dark = (28, 48, 24)
-        for side in (-1, 1):                                      # arms reaching forward
-            pygame.draw.line(surface, body, (x + side * 14, y + 4), (x + side * 26, y + 14), 4)
-        pygame.draw.circle(surface, body, (int(x), int(y)), 16)
-        pygame.draw.circle(surface, dark, (int(x), int(y)), 16, 2)
-        for dx in (-6, 6):
-            pygame.draw.circle(surface, (220, 50, 50), (int(x + dx), int(y - 3)), 3)
-        pygame.draw.line(surface, dark, (x - 6, y + 7), (x + 6, y + 7), 2)
+    def draw_lane(self, surface, x, y_feet):
+        """Dotted path from the spawn point to the survivor, so you can see how far it has to go."""
+        for yy in range(int(ZOMBIE_SPAWN_Y), int(SURVIVOR_Y - 34), 9):
+            if yy > y_feet:
+                pygame.draw.circle(surface, (64, 104, 80), (int(x), yy), 1)
+
+    def draw_zombie(self, surface, feet, scale, moving, seed=0):
+        """A shambling zombie drawn from simple shapes. feet = (x, y) where it stands.
+        Walking animation is driven by the simulation clock, so it freezes when paused and when held."""
+        x, y = feet
+        s = scale
+        phase = self.sim_time * 5.5 + seed * 1.7
+        swing = math.sin(phase) if moving else 0.0
+        bob = abs(math.sin(phase)) * 2.0 * s if moving else 0.0
+        tilt = (math.sin(phase * 0.5) * 3 + 2) if moving else 1
+        skin = (122, 164, 100) if moving else (120, 136, 130)
+        skin_d = (58, 86, 52) if moving else (70, 82, 82)
+        shirt = (74, 82, 104) if moving else (84, 90, 100)
+        pants = (54, 50, 64)
+        blood = (150, 28, 30)
+        lw = max(1, int(1.6 * s))
+
+        def P(dx, dy):
+            return (x + dx * s, y - bob + dy * s)
+
+        def R(cx, cy, w, h):
+            px, py = P(cx, cy)
+            return pygame.Rect(px - w * s / 2, py - h * s / 2, w * s, h * s)
+
+        pygame.draw.ellipse(surface, (16, 40, 28), (x - 17 * s, y - 4 * s, 34 * s, 8 * s))   # ground shadow
+
+        for side in (-1, 1):                                       # legs: one lifts while the other plants
+            lift = max(0.0, swing * side) * 6
+            leg = [P(side * 5 - 4, -24), P(side * 5 + 4, -24),
+                   P(side * 5 + 4, -3 - lift), P(side * 5 - 4, -3 - lift)]
+            pygame.draw.polygon(surface, pants, leg)
+            pygame.draw.polygon(surface, (24, 22, 30), leg, lw)
+            pygame.draw.ellipse(surface, (30, 28, 34), R(side * 5 + side * 1, -2 - lift, 11, 5))   # shoe
+
+        torso = [P(-13, -47), P(13, -47), P(11, -22), P(8, -19), P(4, -23), P(0, -18),
+                 P(-4, -23), P(-8, -19), P(-11, -22)]              # torn shirt with a ragged hem
+        pygame.draw.polygon(surface, shirt, torso)
+        pygame.draw.polygon(surface, (30, 34, 46), torso, lw)
+        rip = [P(-5, -40), P(2, -42), P(5, -33), P(-2, -30)]       # rip showing skin and ribs
+        pygame.draw.polygon(surface, skin_d, rip)
+        for k in range(3):
+            a, b = P(-4 + k * 3, -39 + k * 3), P(3 + k * 0.5, -40 + k * 3)
+            pygame.draw.line(surface, (200, 205, 190) if moving else (170, 175, 175), a, b, 1)
+        pygame.draw.ellipse(surface, blood, R(6, -36, 8, 6))       # blood stain
+
+        for side in (-1, 1):                                       # arms reaching out toward the survivor
+            sw = swing * side * 2
+            shoulder, elbow, hand = P(side * 13, -44), P(side * 20, -33 + sw), P(side * 16, -47 + sw)
+            pygame.draw.lines(surface, skin, False, [shoulder, elbow, hand], max(2, int(5 * s)))
+            pygame.draw.circle(surface, skin_d, (int(hand[0]), int(hand[1])), max(2, int(3.6 * s)))
+
+        hx, hy = P(tilt, -59)                                      # head, tilting as it shambles
+        head = pygame.Rect(hx - 11 * s, hy - 12.5 * s, 22 * s, 25 * s)
+        for k in range(4):                                         # patchy hair
+            a = (hx - 7 * s + k * 4.6 * s, hy - 11 * s)
+            pygame.draw.line(surface, (40, 34, 30), a, (a[0] + (k - 1.5) * s, a[1] - 5 * s), lw)
+        pygame.draw.ellipse(surface, skin, head)
+        pygame.draw.ellipse(surface, skin_d, head, lw)
+        for ex, big in ((-5, 7), (5, 8.5)):                        # sunken eyes with a dim glow
+            pygame.draw.ellipse(surface, (20, 26, 20), R(ex + tilt / s, -61, big, big))
+            glow = (255, 70, 50) if moving else (130, 90, 90)
+            pygame.draw.circle(surface, glow, (int(hx + ex * s), int(hy - 2 * s)), max(1, int(1.8 * s)))
+        pygame.draw.line(surface, skin_d, P(tilt - 1, -57), P(tilt + 1, -54), lw)     # nose
+        mouth = [P(tilt - 6, -51), P(tilt + 6, -51), P(tilt + 4, -47), P(tilt - 4, -47)]
+        pygame.draw.polygon(surface, (50, 12, 16), mouth)
+        for k in range(3):                                         # ragged teeth
+            tx = tilt - 4 + k * 4
+            pygame.draw.polygon(surface, (225, 225, 205),
+                                [P(tx, -51), P(tx + 2.4, -51), P(tx + 1.2, -48.5)])
+        pygame.draw.line(surface, blood, P(tilt - 9, -67), P(tilt - 2, -64), lw)       # stitched scar
+        for k in range(3):
+            c = P(tilt - 8 + k * 2.6, -66.3 + k * 1.1)
+            pygame.draw.line(surface, (40, 30, 30), (c[0], c[1] - 2 * s), (c[0], c[1] + 2 * s), 1)
 
     def banner(self, surface, message, color):
         img = self.big.render(message, True, (255, 255, 255))
