@@ -1,15 +1,17 @@
 """Metrics engine + 'Run All 4' controller (owner: Member 2)."""
 from typing import Dict, List, Tuple
 
-from core.data_contract import ALGORITHMS
+from core.data_contract import ALGORITHMS, DEFAULT_QUANTUM
 from core.non_preemptive import fcfs, sjf
-from core.preemptive import srtf, priority_preemptive
+from core.preemptive import srtf, priority_preemptive, priority_non_preemptive, round_robin
 
 RUNNERS = {
     "FCFS": fcfs,
     "SJF": sjf,
     "SRTF": srtf,
     "PRIORITY": priority_preemptive,
+    "PRIORITY_NP": priority_non_preemptive,
+    "RR": round_robin,                      # also takes the quantum (see run_all)
 }
 
 
@@ -19,7 +21,7 @@ def compute_metrics(processes: List[dict], timeline: List[dict]) -> dict:
     TAT = CT - AT
     WT  = TAT - BT
     RT  = start of the survivor's FIRST block - AT
-    Returns {"rows": [per-survivor dicts in input order], "avg_wt": float, "avg_tat": float}.
+    Returns {"rows": [per-survivor dicts in input order], "avg_wt": float, "avg_tat": float, "avg_rt": float}.
     Averages keep full precision; round only when displaying. IDLE blocks are ignored.
     """
     rows = []
@@ -34,14 +36,16 @@ def compute_metrics(processes: List[dict], timeline: List[dict]) -> dict:
     n = len(rows)
     return {"rows": rows,
             "avg_wt": sum(r["wt"] for r in rows) / n if n else 0.0,
-            "avg_tat": sum(r["tat"] for r in rows) / n if n else 0.0}
+            "avg_tat": sum(r["tat"] for r in rows) / n if n else 0.0,
+            "avg_rt": sum(r["rt"] for r in rows) / n if n else 0.0}
 
 
-def run_all(processes: List[dict]) -> Tuple[Dict[str, List[dict]],
+def run_all(processes: List[dict], quantum: int = DEFAULT_QUANTUM) -> Tuple[Dict[str, List[dict]],
                                             Dict[str, dict],
                                             Dict[str, List[str]]]:
     """
-    Run all 4 algorithms on the IDENTICAL dataset.
+    Run every algorithm in ALGORITHMS on the IDENTICAL dataset.
+    quantum is used by Round Robin only.
     Returns (timelines, metrics, best):
         timelines = {"FCFS": [...blocks], ...}
         metrics   = {"FCFS": {"rows": [...], "avg_wt": x, "avg_tat": y}, ...}
@@ -51,7 +55,8 @@ def run_all(processes: List[dict]) -> Tuple[Dict[str, List[dict]],
     """
     timelines, metrics = {}, {}
     for name in ALGORITHMS:
-        timelines[name] = RUNNERS[name](processes)
+        timelines[name] = (RUNNERS[name](processes, quantum) if name == "RR"
+                           else RUNNERS[name](processes))
         metrics[name] = compute_metrics(processes, timelines[name])
 
     def lowest(key: str) -> List[str]:
@@ -66,7 +71,8 @@ def run_all(processes: List[dict]) -> Tuple[Dict[str, List[dict]],
 import copy
 from core.datasets import SAMPLE_PROCESSES, get_sample_processes
 
-_ALGOS = [fcfs, sjf, srtf, priority_preemptive]
+_ALGOS = [fcfs, sjf, srtf, priority_preemptive, priority_non_preemptive]   # never reorder equal survivors
+_ALGOS_ALL = _ALGOS + [round_robin]                                        # RR rotates, so it is separate
 
 
 def _blocks(tl):
@@ -82,6 +88,12 @@ def test_fcfs_proposal_metrics():
     assert m["avg_tat"] == 8.75 and m["avg_wt"] == 4.5
 
 
+def test_avg_rt():
+    s = get_sample_processes("Proposal Default")
+    assert compute_metrics(s, fcfs(s))["avg_rt"] == 4.5        # RT = WT when nothing is preempted
+    assert compute_metrics([], [])["avg_rt"] == 0.0
+
+
 def test_sjf_proposal_metrics():
     s = get_sample_processes("Proposal Default")
     m = compute_metrics(s, sjf(s))
@@ -90,7 +102,7 @@ def test_sjf_proposal_metrics():
 
 def test_idle_before_first_arrival_all_algorithms():
     s = [{"id": "A", "at": 2, "bt": 3, "priority": 1}]
-    for fn in _ALGOS:
+    for fn in _ALGOS_ALL:
         assert _blocks(fn(s)) == [("IDLE", 0, 2), ("A", 2, 5)]
 
 
@@ -115,6 +127,35 @@ def test_run_all_proposal_default():
     assert m["SRTF"]["avg_wt"] == 3.0 and m["PRIORITY"]["avg_wt"] == 3.0
     assert best["avg_wt"] == ["SJF", "SRTF", "PRIORITY"]
     assert best["avg_tat"] == ["SJF", "SRTF", "PRIORITY"]
+    # hand-traced: Priority (NP) P1 0-5, P2 5-8, P4 8-10, P3 10-17 -> WT 0,3,7,3 / TAT 5,6,14,5
+    assert m["PRIORITY_NP"]["avg_wt"] == 3.25 and m["PRIORITY_NP"]["avg_tat"] == 7.5
+    # hand-traced: Round Robin q=2 -> CT 12,9,17,11 -> WT 7,4,7,4 / TAT 12,7,14,6
+    assert m["RR"]["avg_wt"] == 5.5 and m["RR"]["avg_tat"] == 9.75
+
+
+def test_run_all_returns_every_algorithm_and_uses_quantum():
+    s = get_sample_processes("Proposal Default")
+    t, m, best = run_all(s)
+    assert list(t) == ALGORITHMS and list(m) == ALGORITHMS
+    assert _blocks(t["RR"]) == _blocks(round_robin(s, 2))                  # default quantum is 2
+    assert _blocks(run_all(s, quantum=3)[0]["RR"]) == _blocks(round_robin(s, 3))
+    assert _blocks(run_all(s, quantum=3)[0]["RR"]) != _blocks(t["RR"])
+    for name in ALGORITHMS:                                                # quantum only affects RR
+        if name != "RR":
+            assert _blocks(run_all(s, quantum=5)[0][name]) == _blocks(t[name])
+    assert best["avg_wt"] and best["avg_tat"]
+
+
+def test_every_survivor_gets_exactly_its_burst_in_every_algorithm_and_quantum():
+    for wave in SAMPLE_PROCESSES:
+        s = get_sample_processes(wave)
+        for q in range(1, 6):
+            for name, tl in run_all(s, q)[0].items():
+                ran = {}
+                for b in tl:
+                    if b["id"] != "IDLE":
+                        ran[b["id"]] = ran.get(b["id"], 0) + b["end"] - b["start"]
+                assert ran == {p["id"]: p["bt"] for p in s}, (wave, q, name)
 
 
 def test_metrics_empty_dataset():
@@ -123,12 +164,12 @@ def test_metrics_empty_dataset():
 
 
 def test_empty_input_all_algorithms():
-    for fn in _ALGOS:
+    for fn in _ALGOS_ALL:
         assert fn([]) == []
 
 
 def test_input_not_modified_and_timeline_valid_on_every_wave():
-    for fn in _ALGOS:
+    for fn in _ALGOS_ALL:
         for wave in SAMPLE_PROCESSES:
             s = get_sample_processes(wave)
             before = copy.deepcopy(s)

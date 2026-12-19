@@ -223,6 +223,59 @@ def priority_non_preemptive(processes):
     return _to_team_timeline(gantt, events)
 
 
+def round_robin(processes, quantum=2):
+    """Round Robin with a time quantum (team timeline format).
+
+    Ready queue is FIFO. The front survivor runs for min(quantum, remaining). Survivors that
+    ARRIVE while it runs (or exactly when its quantum ends) join the queue BEFORE the survivor
+    that was just paused, which then goes to the back. If nobody else is waiting the same
+    survivor simply keeps the CPU (blocks are merged and nothing is marked preempted).
+    A block is marked preempted only when its survivor still has time left AND another
+    survivor takes the CPU next; preempted_by is that survivor.
+    """
+    if not processes:
+        return []
+    quantum = max(1, int(quantum))
+    order = sorted(range(len(processes)), key=lambda i: (processes[i]['at'], i))
+    remaining = {p['id']: p['bt'] for p in processes}
+    waiting = [processes[i] for i in order]          # not arrived yet, in arrival order
+    queue, timeline, time, done = [], [], 0, 0
+    n = len(processes)
+
+    def admit(upto):
+        while waiting and waiting[0]['at'] <= upto:
+            queue.append(waiting.pop(0))
+
+    def add_block(block_id, start, end):
+        if timeline and timeline[-1]['id'] == block_id and timeline[-1]['end'] == start:
+            timeline[-1]['end'] = end                 # same survivor continues: one block
+        else:
+            timeline.append({'id': block_id, 'start': start, 'end': end, 'preempted': False})
+
+    admit(time)
+    while done < n:
+        if not queue:                                 # CPU idle until the next arrival
+            nxt = waiting[0]['at']
+            add_block('IDLE', time, nxt)
+            time = nxt
+            admit(time)
+            continue
+        p = queue.pop(0)
+        run = min(quantum, remaining[p['id']])
+        add_block(p['id'], time, time + run)
+        time += run
+        remaining[p['id']] -= run
+        admit(time)                                   # new arrivals go before the paused survivor
+        if remaining[p['id']] == 0:
+            done += 1
+        else:
+            queue.append(p)
+            if queue[0]['id'] != p['id']:             # someone else is next: this one is preempted
+                timeline[-1]['preempted'] = True
+                timeline[-1]['preempted_by'] = queue[0]['id']
+    return timeline
+
+
 # ======================= tests (run:  python -m core.preemptive) =======================
 # Expected values are hand-traced, not copied from program output.
 from core.datasets import get_sample_processes
@@ -333,6 +386,63 @@ def test_run_Priority_non_preemptive_first_start_and_ct():
     assert events == []
     assert {p["id"]: (p["first_start"], p["ct"]) for p in procs} == {
         "P1": (0, 6), "P2": (6, 10), "P3": (10, 12), "P4": (12, 14)}
+
+# ---- Round Robin (hand-traced) ----
+# Proposal Default P1(0,5) P2(2,3) P3(3,7) P4(5,2), quantum 2:
+#   t0 queue[P1]: P1 0-2 (P2 arrives at 2 -> queue [P2,P1])   P2 2-4 (P3 arrives at 3 -> [P1,P3,P2])
+#   P1 4-6 (P4 arrives at 5 -> [P3,P2,P4,P1])   P3 6-8   P2 8-9 done   P4 9-11 done   P1 11-12 done
+#   P3 12-14 14-16 16-17 alone in the queue -> one merged block, no preemption
+def test_round_robin_proposal_default_quantum_2():
+    tl = round_robin(get_sample_processes("Proposal Default"), 2)
+    assert _blocks(tl) == [("P1", 0, 2), ("P2", 2, 4), ("P1", 4, 6), ("P3", 6, 8),
+                           ("P2", 8, 9), ("P4", 9, 11), ("P1", 11, 12), ("P3", 12, 17)]
+    assert [b.get("preempted_by") for b in tl] == ["P2", "P1", "P3", "P2", None, None, None, None]
+    assert [b["preempted"] for b in tl] == [True, True, True, True, False, False, False, False]
+
+
+def test_round_robin_metrics():
+    from core.metrics import compute_metrics
+    s = get_sample_processes("Proposal Default")
+    m = compute_metrics(s, round_robin(s, 2))
+    assert [r["ct"] for r in m["rows"]] == [12, 9, 17, 11]
+    assert [r["wt"] for r in m["rows"]] == [7, 4, 7, 4]
+    assert [r["rt"] for r in m["rows"]] == [0, 0, 3, 4]
+    assert m["avg_wt"] == 5.5 and m["avg_tat"] == 9.75
+
+
+def test_round_robin_arrival_at_quantum_end_goes_before_the_paused_survivor():
+    # P2 arrives at exactly t=2, when P1's quantum ends: P2 runs next, P1 goes behind it
+    s = [{"id": "P1", "at": 0, "bt": 4, "priority": 1}, {"id": "P2", "at": 2, "bt": 1, "priority": 1}]
+    assert _blocks(round_robin(s, 2)) == [("P1", 0, 2), ("P2", 2, 3), ("P1", 3, 5)]
+
+
+def test_round_robin_idle_gap_and_resume():
+    tl = round_robin(get_sample_processes("CPU Idle Gaps"), 2)
+    assert _blocks(tl) == [("P1", 0, 2), ("IDLE", 2, 5), ("P2", 5, 7), ("P3", 7, 8), ("P2", 8, 9)]
+    assert tl[2]["preempted"] and tl[2]["preempted_by"] == "P3"
+    assert not tl[0]["preempted"]                      # P1 finished exactly at its quantum
+
+
+def test_round_robin_big_quantum_is_fcfs_and_quantum_1_rotates():
+    from core.non_preemptive import fcfs
+    for wave in ("Proposal Default", "CPU Idle Gaps", "SJF at Tie-Break", "SRTF"):
+        s = get_sample_processes(wave)
+        assert _blocks(round_robin(s, 100)) == _blocks(fcfs(s)), wave
+    a = [{"id": "A", "at": 0, "bt": 2, "priority": 1}, {"id": "B", "at": 0, "bt": 2, "priority": 1}]
+    assert _blocks(round_robin(a, 1)) == [("A", 0, 1), ("B", 1, 2), ("A", 2, 3), ("B", 3, 4)]
+
+
+def test_round_robin_edge_cases():
+    assert round_robin([], 2) == []
+    one = [{"id": "A", "at": 0, "bt": 5, "priority": 1}]
+    assert round_robin(one, 2) == [{"id": "A", "start": 0, "end": 5, "preempted": False}]
+    assert _blocks(round_robin(one, 0)) == [("A", 0, 5)]      # quantum below 1 is treated as 1
+    s = get_sample_processes("Proposal Default")
+    import copy
+    before = copy.deepcopy(s)
+    round_robin(s, 2)
+    assert s == before
+
 
 if __name__ == "__main__":
     _tests = [f for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
