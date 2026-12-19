@@ -7,7 +7,8 @@ Input comes from core.metrics.run_all:
 Averages keep full precision in the backend; they are rounded to 2 decimals ONLY here, for display.
 """
 
-ALGORITHMS = ["FCFS", "SJF", "SRTF", "PRIORITY"]
+from core.data_contract import ALGORITHMS, LABELS
+
 SURVIVOR_HEADER = ["ID", "AT", "BT", "Priority", "CT", "TAT", "WT", "RT"]
 COMPARISON_HEADER = ["Algorithm", "Avg WT", "Avg TAT"]
 
@@ -28,7 +29,7 @@ def survivor_table(report):
 
 def comparison_table(reports, best):
     """One entry per algorithm for the side-by-side comparison:
-    [{"algorithm", "avg_wt", "avg_tat", "best_wt": bool, "best_tat": bool}, ...]
+    [{"algorithm", "label", "avg_wt", "avg_tat", "best_wt": bool, "best_tat": bool}, ...]
     Ties: every tied algorithm is flagged best."""
     out = []
     for name in ALGORITHMS:
@@ -36,6 +37,7 @@ def comparison_table(reports, best):
             continue
         out.append({
             "algorithm": name,
+            "label": LABELS[name],
             "avg_wt": fmt(reports[name]["avg_wt"]),
             "avg_tat": fmt(reports[name]["avg_tat"]),
             "best_wt": name in best.get("avg_wt", []),
@@ -80,6 +82,18 @@ def test_comparison_table_values_and_best_flags():
     assert not table["FCFS"]["best_wt"] and not table["FCFS"]["best_tat"]
     for name in ("SJF", "SRTF", "PRIORITY"):             # these three tie on this data
         assert table[name]["best_wt"] and table[name]["best_tat"]
+
+
+def test_all_six_algorithms_are_listed_with_labels():
+    reports, best = _data()
+    rows = comparison_table(reports, best)
+    assert [r["algorithm"] for r in rows] == ["FCFS", "SJF", "SRTF", "PRIORITY", "PRIORITY_NP", "RR"]
+    assert [r["label"] for r in rows] == ["FCFS", "SJF", "SRTF", "Priority (P)", "Priority (NP)",
+                                          "Round Robin"]
+    table = {r["algorithm"]: r for r in rows}
+    assert (table["RR"]["avg_wt"], table["RR"]["avg_tat"]) == ("5.50", "9.75")        # hand-traced
+    assert (table["PRIORITY_NP"]["avg_wt"], table["PRIORITY_NP"]["avg_tat"]) == ("3.25", "7.50")
+    assert not table["RR"]["best_wt"] and not table["PRIORITY_NP"]["best_wt"]
 
 
 def test_missing_algorithm_and_empty_best_do_not_crash():

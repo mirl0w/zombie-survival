@@ -2,14 +2,15 @@
 
 Replays the PRECOMPUTED schedule; it never schedules anything itself.
   state.survivors            list of {"id","at","bt","priority"}
-  state.algorithm            "FCFS" | "SJF" | "SRTF" | "PRIORITY"
+  state.algorithm            "FCFS" | "SJF" | "SRTF" | "PRIORITY" | "PRIORITY_NP" | "RR"
+  state.quantum              Round Robin time quantum (shown in the header for RR)
   state.results[algorithm]   the timeline (list of Gantt blocks) from core.metrics.run_all
 
 All "what is happening now" questions are answered by ui/replay.py from `sim_time`.
 
 Try it on its own (no other screens needed), from the repo root:
     python -m ui.simulation            # SRTF wave, shows preemption
-    python -m ui.simulation FCFS       # any of FCFS / SJF / SRTF / PRIORITY
+    python -m ui.simulation RR         # any of FCFS / SJF / SRTF / PRIORITY / PRIORITY_NP / RR
 """
 import math
 import sys
@@ -17,6 +18,7 @@ import pygame
 
 from ui.app import Screen, W, H
 from ui import replay
+from core.data_contract import ALGORITHMS, LABELS
 
 # ---------------- look & feel: change freely ----------------
 BG = (14, 24, 20)
@@ -131,7 +133,10 @@ class SimulationScreen(Screen):
         self.draw_buttons(surface)
 
     def draw_header(self, surface):
-        self.text(surface, "Algorithm: " + str(self.state.algorithm), self.big, TEXT, (20, 14))
+        name = LABELS.get(self.state.algorithm, str(self.state.algorithm))
+        if self.state.algorithm == "RR":
+            name += " (quantum %d)" % self.state.quantum
+        self.text(surface, "Algorithm: " + name, self.big, TEXT, (20, 14))
         self.text(surface, "Time: %.1f / %d" % (self.sim_time, self.total), self.big, TEXT,
                   (W - 280, 14))
 
@@ -262,8 +267,11 @@ if __name__ == "__main__":
     from core.metrics import run_all
 
     algo = sys.argv[1].upper() if len(sys.argv) > 1 else "SRTF"
-    wave = {"FCFS": "Proposal Default", "SJF": "Proposal Default",
-            "SRTF": "SRTF", "PRIORITY": "Priority Preemption & Ties"}[algo]
+    if algo not in ALGORITHMS:
+        sys.exit("Unknown algorithm %r. Choose one of: %s" % (algo, ", ".join(ALGORITHMS)))
+    wave = {"FCFS": "Proposal Default", "SJF": "Proposal Default", "SRTF": "SRTF",
+            "PRIORITY": "Priority Preemption & Ties", "PRIORITY_NP": "Priority Preemption & Ties",
+            "RR": "Proposal Default"}[algo]
 
     pygame.init()
     screen_surface = pygame.display.set_mode((W, H))
@@ -273,7 +281,7 @@ if __name__ == "__main__":
     state = AppState()
     state.survivors = get_sample_processes(wave)
     state.algorithm = algo
-    state.results, state.reports, state.best = run_all(state.survivors)
+    state.results, state.reports, state.best = run_all(state.survivors, state.quantum)
 
     screen = SimulationScreen(state)
     screen.on_enter()

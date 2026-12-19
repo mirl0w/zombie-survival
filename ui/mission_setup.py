@@ -4,7 +4,8 @@ Survivors are GENERATED: arrival, burst and priority are random, never typed.
 Pick how many, choose an algorithm, then press RUN.
 
   state.survivors   <- list of {"id","at","bt","priority"}
-  state.algorithm   <- "FCFS" | "SJF" | "SRTF" | "PRIORITY"
+  state.algorithm   <- one of core.data_contract.ALGORITHMS
+  state.quantum     <- Round Robin time quantum (1..5)
   state.results / state.reports / state.best  <- filled from core.metrics.run_all
   state.next_screen <- "SIM"
 """
@@ -14,7 +15,7 @@ import pygame
 
 from ui.app import Screen, W, H
 from core.datasets import SAMPLE_PROCESSES, get_sample_processes
-from core.data_contract import ALGORITHMS
+from core.data_contract import ALGORITHMS, LABELS, MIN_QUANTUM, MAX_QUANTUM
 from core.metrics import run_all
 
 MIN_SURVIVORS = 1
@@ -63,6 +64,7 @@ class MissionSetupScreen(Screen):
 
         self.survivors = [dict(s) for s in self.state.survivors]
         self.algorithm = self.state.algorithm if self.state.algorithm in ALGORITHMS else ALGORITHMS[0]
+        self.quantum = min(max(self.state.quantum, MIN_QUANTUM), MAX_QUANTUM)
         self.count = min(max(len(self.survivors), MIN_SURVIVORS), MAX_SURVIVORS) if self.survivors else DEFAULT_COUNT
         self.error = ""
 
@@ -72,9 +74,13 @@ class MissionSetupScreen(Screen):
         self.btn_add_one = pygame.Rect(30, 266, 380, 40)
         self.sample_rects = {name: pygame.Rect(30, 440 + i * 40, 380, 34)
                              for i, name in enumerate(SAMPLE_PROCESSES)}
-        self.algo_rects = {a: pygame.Rect(470 + i * 170, 100, 160, 40) for i, a in enumerate(ALGORITHMS)}
+        # algorithms: 3 buttons per row
+        self.algo_rects = {a: pygame.Rect(470 + (i % 3) * 232, 98 + (i // 3) * 44, 222, 38)
+                           for i, a in enumerate(ALGORITHMS)}
+        self.q_minus = pygame.Rect(760, 186, 34, 34)
+        self.q_plus = pygame.Rect(840, 186, 34, 34)
         self.table_x = 470
-        self.table_y = 170
+        self.table_y = 238
         self.row_h = 36
         self.btn_run = pygame.Rect(470, 650, 300, 50)
         self.btn_clear_all = pygame.Rect(790, 650, 200, 50)
@@ -106,7 +112,8 @@ class MissionSetupScreen(Screen):
             return
         self.state.survivors = [dict(s) for s in self.survivors]
         self.state.algorithm = self.algorithm
-        self.state.results, self.state.reports, self.state.best = run_all(self.state.survivors)
+        self.state.quantum = self.quantum
+        self.state.results, self.state.reports, self.state.best = run_all(self.state.survivors, self.quantum)
         self.state.next_screen = "SIM"
 
     # ------------------------------------------------------------ events
@@ -117,6 +124,10 @@ class MissionSetupScreen(Screen):
                 self.count = max(MIN_SURVIVORS, self.count - 1)
             elif self.btn_plus.collidepoint(pos):
                 self.count = min(MAX_SURVIVORS, self.count + 1)
+            elif self.q_minus.collidepoint(pos):
+                self.quantum = max(MIN_QUANTUM, self.quantum - 1)
+            elif self.q_plus.collidepoint(pos):
+                self.quantum = min(MAX_QUANTUM, self.quantum + 1)
             elif self.btn_generate.collidepoint(pos):
                 self._generate()
             elif self.btn_add_one.collidepoint(pos):
@@ -194,7 +205,14 @@ class MissionSetupScreen(Screen):
         # right: algorithm + table
         self._text(surface, "Algorithm", self.small, MUTED, (470, 78))
         for a, r in self.algo_rects.items():
-            self._button(surface, r, a, on=(a == self.algorithm))
+            self._button(surface, r, LABELS[a], on=(a == self.algorithm))
+        rr_on = self.algorithm == "RR"
+        qcol = TEXT if rr_on else (95, 100, 120)
+        self._text(surface, "Round Robin time quantum", self.font, qcol, (470, 194))
+        self._button(surface, self.q_minus, "-", color=None if rr_on else (45, 52, 80))
+        self._button(surface, self.q_plus, "+", color=None if rr_on else (45, 52, 80))
+        qn = self.font.render(str(self.quantum), True, qcol)
+        surface.blit(qn, qn.get_rect(center=((self.q_minus.right + self.q_plus.left) // 2, self.q_minus.centery)))
 
         x0, y0 = self.table_x, self.table_y
         pygame.draw.rect(surface, PANEL, (x0 - 10, y0 - 6, 690, 34 + self.row_h * MAX_SURVIVORS + 10),

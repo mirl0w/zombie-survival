@@ -7,6 +7,8 @@ Every screen is a class with the same 3 methods, so the main loop stays tiny.
 """
 import pygame
 
+from core.data_contract import DEFAULT_QUANTUM
+
 W, H = 1200, 720
 FPS = 60
 
@@ -16,6 +18,7 @@ class AppState:
     def __init__(self):
         self.survivors = []          # validated List[Survivor]
         self.algorithm = "FCFS"
+        self.quantum = DEFAULT_QUANTUM   # Round Robin time quantum
         self.results = {}            # from metrics.run_all
         self.reports = {}
         self.best = {}

@@ -7,7 +7,7 @@ Reads (all produced by core.metrics.run_all and stored by the Setup screen):
     state.reports[alg]         {"rows": [...], "avg_wt", "avg_tat"}
     state.best                 {"avg_wt": [...], "avg_tat": [...]}
 
-Shows: per-survivor table, final Gantt chart, 4-algorithm comparison with the best highlighted,
+Shows: per-survivor table, final Gantt chart, algorithm comparison with the best highlighted,
 and "Switch Algorithm on Same Data" buttons (same survivors, other algorithm -> Simulation).
 
 Try it on its own (no other screens needed), from the repo root:
@@ -19,6 +19,7 @@ import pygame
 
 from ui.app import Screen, W, H
 from ui import results_data as rd
+from core.data_contract import LABELS
 from ui import replay
 from ui.simulation import BG, PANEL, TEXT, DIM, RED, PALETTE
 
@@ -41,8 +42,8 @@ class ResultsScreen(Screen):
         self.colors = {s["id"]: PALETTE[i % len(PALETTE)] for i, s in enumerate(self.survivors)}
 
         self.buttons = {}
-        for i, name in enumerate(rd.ALGORITHMS):             # 2 x 2 grid under the comparison table
-            self.buttons["algo_" + name] = pygame.Rect(740 + (i % 2) * 222, 290 + (i // 2) * 50, 210, 40)
+        for i, name in enumerate(rd.ALGORITHMS):             # 2-column grid under the comparison table
+            self.buttons["algo_" + name] = pygame.Rect(740 + (i % 2) * 222, 316 + (i // 2) * 34, 210, 30)
         y = H - 58
         self.buttons["replay"] = pygame.Rect(20, y, 190, 40)
         self.buttons["setup"] = pygame.Rect(W - 190, y, 170, 40)
@@ -106,7 +107,10 @@ class ResultsScreen(Screen):
         self.draw_buttons(surface)
 
     def draw_header(self, surface):
-        self.text(surface, "Mission Results - " + self.algorithm, self.big, TEXT, (20, 14))
+        title = LABELS.get(self.algorithm, str(self.algorithm))
+        if self.algorithm == "RR":
+            title += " (q=%d)" % self.state.quantum
+        self.text(surface, "Mission Results - " + title, self.big, TEXT, (20, 14))
         self.text(surface, "Avg WT %s    Avg TAT %s" % (rd.fmt(self.report["avg_wt"]),
                                                        rd.fmt(self.report["avg_tat"])),
                   self.font, DIM, (W - 330, 24))
@@ -122,18 +126,18 @@ class ResultsScreen(Screen):
         self.text(surface, "Algorithm comparison (same data)", self.font, DIM, (740, 56))
         rows, colors, outline = [], {}, None
         for i, r in enumerate(table):
-            rows.append([r["algorithm"], r["avg_wt"], r["avg_tat"]])
+            rows.append([r["label"], r["avg_wt"], r["avg_tat"]])
             if r["best_wt"]:
                 colors[(i, 1)] = GREEN
             if r["best_tat"]:
                 colors[(i, 2)] = GREEN
             if r["algorithm"] == self.algorithm:
                 outline = i
-        self.draw_table(surface, 740, 80, [160, 140, 140], rd.COMPARISON_HEADER, rows, row_h=30,
+        self.draw_table(surface, 740, 80, [160, 140, 140], rd.COMPARISON_HEADER, rows, row_h=26,
                         cell_colors=colors, outline_row=outline)
         self.text(surface, "Green = lowest (best). Ties are all highlighted.", self.small, DIM,
-                  (740, 80 + 30 * (len(rows) + 1) + 6))
-        self.text(surface, "Switch Algorithm on Same Data", self.font, TEXT, (740, 262))
+                  (740, 80 + 26 * (len(rows) + 1) + 6))
+        self.text(surface, "Switch Algorithm on Same Data", self.font, TEXT, (740, 292))
 
     def draw_gantt(self, surface):
         gx, gy, gw, gh = 20, 440, W - 40, 70
@@ -166,7 +170,7 @@ class ResultsScreen(Screen):
             current = name == "algo_" + str(self.algorithm)
             colour = GREEN if current else BLUE
             pygame.draw.rect(surface, colour, rect, border_radius=8)
-            label = labels.get(name, name[5:] + (" (current)" if current else ""))
+            label = labels.get(name, LABELS.get(name[5:], name[5:]))
             self.text(surface, label, self.font, TEXT, rect.center, center=True)
 
 
@@ -186,7 +190,7 @@ if __name__ == "__main__":
     state = AppState()
     state.survivors = get_sample_processes("Proposal Default")
     state.algorithm = algo
-    state.results, state.reports, state.best = run_all(state.survivors)
+    state.results, state.reports, state.best = run_all(state.survivors, state.quantum)
 
     screen = ResultsScreen(state)
     screen.on_enter()
